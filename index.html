@@ -4,21 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090b09">
-  <title>Dateien</title>
+  <title>Repository-Dateien</title>
   <style>
     :root{color-scheme:dark;--bg:#090b09;--line:#252b25;--text:#e8eee8;--muted:#879187;--accent:#2BF705;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
     *{box-sizing:border-box;border-radius:0!important}
     body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-size:13px}
     main{width:min(900px,calc(100% - 24px));margin:0 auto;padding:18px 0 36px}
-    form{display:grid;grid-template-columns:minmax(0,1fr) 38px;gap:6px;margin-bottom:8px}
+    form{display:grid;grid-template-columns:minmax(0,1fr) 40px;gap:6px;margin-bottom:8px}
     input{width:100%;min-width:0;padding:10px 12px;border:1px solid var(--line);outline:none;background:#0e120e;color:var(--text);font:inherit}
     input:focus{border-color:var(--accent)}input::placeholder{color:#647064}
     button{border:1px solid var(--accent);background:var(--accent);color:#071006;font:inherit;font-weight:900;cursor:pointer}
     button:hover{color:var(--accent);background:transparent}button:disabled{opacity:.5;cursor:wait}
     #files{border-top:1px solid var(--line)}
-    .file{display:block;padding:10px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;color:var(--text);text-decoration:none}
-    .file:before{content:'↓';color:var(--accent);display:inline-block;width:20px;font-weight:900}
+    .file{display:flex;align-items:center;gap:8px;width:100%;padding:10px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:inherit;text-align:left;text-decoration:none;overflow-wrap:anywhere;cursor:pointer}
+    .file:before{content:'↓';color:var(--accent);display:inline-block;flex:0 0 14px;font-weight:900}
     .file:hover{background:#111811;color:var(--accent)}
+    .path{min-width:0;overflow-wrap:anywhere}
     .folder{color:var(--muted)}
     #status{padding:9px 12px;color:var(--muted);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
     #status:empty{display:none}
@@ -29,13 +30,14 @@
 <main>
   <form id="repoForm">
     <input id="repo" autocomplete="url" spellcheck="false" placeholder="https://github.com/owner/repository" aria-label="GitHub repository" required>
-    <button id="load" aria-label="Laden" title="Laden">↗</button>
+    <button id="load" type="submit" aria-label="Repository laden" title="Laden">↗</button>
   </form>
   <div id="status" role="status" aria-live="polite"></div>
   <div id="files"></div>
 </main>
 <script>
 (() => {
+  'use strict';
   const $ = id => document.getElementById(id);
   const API = 'https://api.github.com';
   let repoInfo = null;
@@ -57,85 +59,118 @@
   }
 
   async function api(path) {
-    const response = await fetch(API + path, {headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}});
-    let body;
-    try { body = await response.json(); } catch (_) { body = {}; }
+    const response = await fetch(API + path, {
+      headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},
+      cache:'no-store'
+    });
+    let body = {};
+    try { body = await response.json(); } catch (_) {}
     if (!response.ok) {
-      const reason = body && body.message ? body.message : response.statusText;
-      throw new Error('GitHub (' + response.status + '): ' + reason);
+      const message = body && body.message ? body.message : response.statusText;
+      if (response.status === 404) throw new Error('Repository nicht gefunden oder nicht öffentlich.');
+      if (response.status === 403 && response.headers.get('X-RateLimit-Remaining') === '0') throw new Error('GitHub-API-Limit erreicht. Bitte später erneut laden.');
+      throw new Error('GitHub (' + response.status + '): ' + message);
     }
     return body;
   }
 
-  function encPath(path) { return path.split('/').map(encodeURIComponent).join('/'); }
+  async function getTree(owner, repo, treeSha) {
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const response = await api('/repos/' + encodedOwner + '/' + encodedRepo + '/git/trees/' + encodeURIComponent(treeSha) + '?recursive=1');
+    if (!Array.isArray(response.tree)) throw new Error('GitHub hat keine Dateiliste zurückgegeben.');
+    if (!response.truncated) return response.tree.filter(item => item.type === 'blob');
 
-  async function scanByTree(owner, repo, branch) {
-    // Resolve the default branch to its commit/tree SHA first. The Trees API expects a tree SHA.
-    let treeSha;
-    try {
-      const branchData = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/branches/' + encodeURIComponent(branch));
-      treeSha = branchData.commit && branchData.commit.commit && branchData.commit.commit.tree && branchData.commit.commit.tree.sha;
-    } catch (branchError) {
-      const commitData = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/commits/' + encodeURIComponent(branch));
-      treeSha = commitData.commit && commitData.commit.tree && commitData.commit.tree.sha;
-    }
-    if (!treeSha) throw new Error('Der GitHub-Branch konnte nicht aufgelöst werden.');
-
-    const root = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + treeSha + '?recursive=1');
-    if (Array.isArray(root.tree) && root.truncated !== true) {
-      return root.tree.filter(item => item.type === 'blob').map(item => item.path);
-    }
-
-    // Recursive-tree API can truncate very large repositories; walk subtrees by SHA.
+    // GitHub kürzt sehr große rekursive Tree-Antworten. Dann alle Unterordner einzeln ablaufen.
     const files = [];
-    const queue = [{sha:treeSha, path:''}];
+    const queue = [{sha:treeSha, prefix:''}];
+    const visited = new Set();
     while (queue.length) {
       const current = queue.shift();
-      const data = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + current.sha);
+      if (visited.has(current.sha)) continue;
+      visited.add(current.sha);
+      const data = await api('/repos/' + encodedOwner + '/' + encodedRepo + '/git/trees/' + encodeURIComponent(current.sha));
       for (const item of data.tree || []) {
-        const path = current.path ? current.path + '/' + item.path : item.path;
-        if (item.type === 'blob') files.push(path);
-        else if (item.type === 'tree') queue.push({sha:item.sha,path});
+        const path = current.prefix ? current.prefix + '/' + item.path : item.path;
+        if (item.type === 'blob') files.push({...item,path});
+        else if (item.type === 'tree') queue.push({sha:item.sha,prefix:path});
       }
     }
     return files;
   }
 
-  async function scanByContents(owner, repo, branch) {
-    const root = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/contents';
-    const paths = [];
-    const pending = [''];
-    while (pending.length) {
-      const folder = pending.shift();
-      const url = root + (folder ? '/' + encPath(folder) : '') + '?ref=' + encodeURIComponent(branch);
-      const result = await api(url);
-      const entries = Array.isArray(result) ? result : [result];
-      for (const item of entries) {
-        if (item.type === 'file') paths.push(item.path);
-        else if (item.type === 'dir') pending.push(item.path);
-      }
-    }
-    return paths;
+  function safeFilename(path) {
+    const name = path.split('/').pop() || 'download';
+    return name.replace(/[\\/:*?"<>|]/g, '_');
   }
 
-  function render(paths) {
-    const fragment = document.createDocumentFragment();
-    for (const path of paths) {
-      const link = document.createElement('a');
-      const filename = path.split('/').pop();
-      link.className = 'file';
-      link.href = 'https://raw.githubusercontent.com/' + encodeURIComponent(repoInfo.owner) + '/' + encodeURIComponent(repoInfo.repo) + '/' + encPath(repoInfo.branch) + '/' + encPath(path);
-      link.setAttribute('download', filename);
-      link.rel = 'noopener noreferrer';
-      const folders = path.split('/').slice(0,-1);
-      if (folders.length) {
-        const prefix = document.createElement('span');
-        prefix.className = 'folder';
-        prefix.textContent = folders.join('/') + '/';
-        link.append(prefix);
+  function rawFileUrl(file) {
+    const branch = repoInfo.branch.split('/').map(encodeURIComponent).join('/');
+    const path = file.path.split('/').map(encodeURIComponent).join('/');
+    return 'https://raw.githubusercontent.com/' + encodeURIComponent(repoInfo.owner) + '/' + encodeURIComponent(repoInfo.repo) + '/' + branch + '/' + path;
+  }
+
+  function saveBlob(blob, filename) {
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.style.display = 'none';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+  }
+
+  async function downloadFile(file, button) {
+    button.disabled = true;
+    const oldStatus = $('status').textContent;
+    $('status').textContent = '';
+    try {
+      // Blob-Download statt download-Attribut auf einer fremden Domain:
+      // Browser ignorieren das Attribut bei Cross-Origin-Links häufig.
+      let response;
+      try {
+        response = await fetch(rawFileUrl(file), {mode:'cors',cache:'no-store'});
+        if (!response.ok) throw new Error('Raw-Datei nicht erreichbar (' + response.status + ').');
+      } catch (rawError) {
+        // Fallback über die Git-Blob-API.
+        response = await fetch(API + '/repos/' + encodeURIComponent(repoInfo.owner) + '/' + encodeURIComponent(repoInfo.repo) + '/git/blobs/' + encodeURIComponent(file.sha), {
+          headers:{Accept:'application/vnd.github.raw','X-GitHub-Api-Version':'2022-11-28'},
+          cache:'no-store'
+        });
+        if (!response.ok) throw rawError;
       }
-      link.append(document.createTextNode(filename));
-      fragment.append(link);
+      const blob = await response.blob();
+      saveBlob(blob, safeFilename(file.path));
+    } catch (error) {
+      $('status').textContent = 'Download fehlgeschlagen: ' + (error.message || 'Datei konnte nicht geladen werden.');
+    } finally {
+      button.disabled = false;
+      if (!$('status').textContent) $('status').textContent = oldStatus;
+    }
+  }
+
+  function render(files) {
+    const fragment = document.createDocumentFragment();
+    for (const file of files) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'file';
+      button.title = 'Herunterladen: ' + file.path;
+      const pathParts = file.path.split('/');
+      if (pathParts.length > 1) {
+        const folder = document.createElement('span');
+        folder.className = 'folder';
+        folder.textContent = pathParts.slice(0,-1).join('/') + '/';
+        button.append(folder);
+      }
+      const name = document.createElement('span');
+      name.className = 'path';
+      name.textContent = pathParts[pathParts.length - 1];
+      button.append(name);
+      button.addEventListener('click', () => downloadFile(file, button));
+      fragment.append(button);
     }
     $('files').replaceChildren(fragment);
   }
@@ -144,22 +179,33 @@
     const button = $('load');
     button.disabled = true;
     $('files').replaceChildren();
-    $('status').textContent = '';
+    $('status').textContent = 'Lade Dateien …';
     try {
       const parsed = parseRepo(value);
-      const meta = await api('/repos/' + encodeURIComponent(parsed.owner) + '/' + encodeURIComponent(parsed.repo));
-      repoInfo = {owner:parsed.owner, repo:parsed.repo, branch:meta.default_branch};
-      let allPaths;
+      const owner = encodeURIComponent(parsed.owner);
+      const repo = encodeURIComponent(parsed.repo);
+      const meta = await api('/repos/' + owner + '/' + repo);
+      const branch = meta.default_branch;
+      if (!branch) throw new Error('Kein Standard-Branch gefunden.');
+
+      let branchData;
       try {
-        allPaths = await scanByTree(repoInfo.owner, repoInfo.repo, repoInfo.branch);
-      } catch (treeError) {
-        // Fallback auf die Contents API, falls die Tree API nicht verfügbar ist.
-        allPaths = await scanByContents(repoInfo.owner, repoInfo.repo, repoInfo.branch);
+        branchData = await api('/repos/' + owner + '/' + repo + '/branches/' + encodeURIComponent(branch));
+      } catch (_) {
+        branchData = await api('/repos/' + owner + '/' + repo + '/commits/' + encodeURIComponent(branch));
       }
-      allPaths = [...new Set(allPaths)].sort((a,b) => a.localeCompare(b,'de'));
-      render(allPaths);
-      if (!allPaths.length) $('status').textContent = 'Keine Dateien im Repository gefunden.';
+      const treeSha = branchData.commit?.commit?.tree?.sha || branchData.commit?.tree?.sha;
+      if (!treeSha) throw new Error('Der Standard-Branch konnte nicht aufgelöst werden.');
+      repoInfo = {owner:parsed.owner,repo:parsed.repo,branch};
+
+      const tree = await getTree(parsed.owner, parsed.repo, treeSha);
+      const unique = new Map();
+      for (const file of tree) if (file.path && file.type === 'blob' && file.sha) unique.set(file.path, file);
+      const files = [...unique.values()].sort((a,b) => a.path.localeCompare(b.path,'de'));
+      render(files);
+      $('status').textContent = files.length ? '' : 'Keine Dateien gefunden.';
     } catch (error) {
+      $('files').replaceChildren();
       $('status').textContent = error.message || 'Repository konnte nicht geladen werden.';
       console.error(error);
     } finally {
