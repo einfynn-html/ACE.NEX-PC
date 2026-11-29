@@ -4,147 +4,135 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090b09">
-  <title>ZIP Files</title>
+  <title>ZIPs</title>
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #090b09;
-      --line: #252b25;
-      --text: #e8eee8;
-      --accent: #2BF705;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    }
-    * { box-sizing: border-box; border-radius: 0 !important; }
-    body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font-size: 13px; }
-    .wrap { width: min(900px, calc(100% - 24px)); margin: 0 auto; padding: 18px 0 36px; }
-    .controls { display: grid; grid-template-columns: minmax(0, 1fr) 38px; gap: 6px; margin-bottom: 8px; }
-    input { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); outline: none; background: #0e120e; color: var(--text); font: inherit; }
-    input:focus { border-color: var(--accent); }
-    input::placeholder { color: #647064; }
-    button { border: 1px solid var(--accent); background: var(--accent); color: #071006; font: inherit; font-weight: 900; cursor: pointer; }
-    button:hover { color: var(--accent); background: transparent; }
-    button:disabled { opacity: .5; cursor: wait; }
-    #files { border-top: 1px solid var(--line); }
-    .file { display: block; padding: 10px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; color: var(--text); text-decoration: none; }
-    .file::before { content: "↓"; color: var(--accent); display: inline-block; width: 20px; font-weight: 900; }
-    .file:hover { background: #111811; color: var(--accent); }
-    .dir { color: #788178; }
-    @media (max-width: 540px) {
-      .wrap { width: calc(100% - 16px); padding-top: 8px; }
-      .file { padding: 9px 8px; }
-    }
+    :root{color-scheme:dark;--bg:#090b09;--line:#252b25;--text:#e8eee8;--muted:#879187;--accent:#2BF705;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+    *{box-sizing:border-box;border-radius:0!important}
+    body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-size:13px}
+    main{width:min(900px,calc(100% - 24px));margin:0 auto;padding:18px 0 36px}
+    form{display:grid;grid-template-columns:minmax(0,1fr) 38px;gap:6px;margin-bottom:8px}
+    input{width:100%;min-width:0;padding:10px 12px;border:1px solid var(--line);outline:none;background:#0e120e;color:var(--text);font:inherit}
+    input:focus{border-color:var(--accent)}input::placeholder{color:#647064}
+    button{border:1px solid var(--accent);background:var(--accent);color:#071006;font:inherit;font-weight:900;cursor:pointer}
+    button:hover{color:var(--accent);background:transparent}button:disabled{opacity:.5;cursor:wait}
+    #files{border-top:1px solid var(--line)}
+    .file{display:block;padding:10px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;color:var(--text);text-decoration:none}
+    .file:before{content:'↓';color:var(--accent);display:inline-block;width:20px;font-weight:900}
+    .file:hover{background:#111811;color:var(--accent)}
+    .folder{color:var(--muted)}
+    #status{padding:9px 12px;color:var(--muted);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+    #status:empty{display:none}
+    @media(max-width:540px){main{width:calc(100% - 16px);padding-top:8px}.file{padding:9px 8px}}
   </style>
 </head>
 <body>
-  <main class="wrap">
-    <form class="controls" id="repoForm">
-      <input id="repo" autocomplete="url" spellcheck="false" placeholder="owner/repository" aria-label="GitHub repository" required>
-      <button aria-label="Laden" title="Laden">↗</button>
-    </form>
-    <div id="files"></div>
-  </main>
+<main>
+  <form id="repoForm">
+    <input id="repo" autocomplete="url" spellcheck="false" placeholder="https://github.com/owner/repository" aria-label="GitHub repository" required>
+    <button id="load" aria-label="Laden" title="Laden">↗</button>
+  </form>
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="files"></div>
+</main>
 <script>
+(() => {
   const $ = id => document.getElementById(id);
-  let zipFiles = [];
-  let ownerName = '';
-  let repoName = '';
-  let branchName = '';
+  const API = 'https://api.github.com';
+  let repoInfo = null;
 
-  function parseRepo(value) {
-    const clean = value.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
-    let parts;
-    if (/^https?:\/\//i.test(clean)) {
-      const url = new URL(clean);
-      if (url.hostname.toLowerCase() !== 'github.com') throw new Error('Invalid repository');
-      parts = url.pathname.split('/').filter(Boolean);
-    } else {
-      parts = clean.split('/').filter(Boolean);
+  function parseRepo(input) {
+    let value = input.trim();
+    if (!value) throw new Error('GitHub-Repository fehlt.');
+    if (/^github\.com\//i.test(value)) value = 'https://' + value;
+    if (/^https?:\/\//i.test(value)) {
+      const url = new URL(value);
+      if (!/^(www\.)?github\.com$/i.test(url.hostname)) throw new Error('Bitte einen github.com-Repository-Link verwenden.');
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (parts.length < 2) throw new Error('Repository-Link ist unvollständig.');
+      return {owner:decodeURIComponent(parts[0]), repo:decodeURIComponent(parts[1]).replace(/\.git$/i,'')};
     }
-    if (parts.length < 2) throw new Error('Invalid repository');
-    return { owner: decodeURIComponent(parts[0]), repo: decodeURIComponent(parts[1]) };
+    const parts = value.replace(/\.git$/i,'').split('/').filter(Boolean);
+    if (parts.length < 2) throw new Error('Bitte owner/repository oder einen GitHub-Link eingeben.');
+    return {owner:parts[0], repo:parts[1]};
   }
 
   async function api(path) {
-    const response = await fetch('https://api.github.com' + path, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28'
-      }
-    });
-    if (!response.ok) throw new Error('GitHub API ' + response.status);
-    return response.json();
+    const response = await fetch(API + path, {headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}});
+    let body;
+    try { body = await response.json(); } catch (_) { body = {}; }
+    if (!response.ok) {
+      const reason = body && body.message ? body.message : response.statusText;
+      throw new Error('GitHub (' + response.status + '): ' + reason);
+    }
+    return body;
   }
 
-  function encPath(path) {
-    return path.split('/').map(encodeURIComponent).join('/');
-  }
+  function encPath(path) { return path.split('/').map(encodeURIComponent).join('/'); }
 
-  async function scanTree(owner, repo, branch) {
-    let tree;
+  async function scanByTree(owner, repo, branch) {
+    // Resolve the default branch to its commit/tree SHA first. The Trees API expects a tree SHA.
+    let treeSha;
     try {
-      tree = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + encPath(branch) + '?recursive=1');
-    } catch (error) {
-      // Resolve the branch to its tree SHA as a fallback (also handles unusual branch names).
-      const branchInfo = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/branches/' + encodeURIComponent(branch));
-      const treeSha = branchInfo.commit.commit.tree.sha;
-      tree = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + treeSha + '?recursive=1');
+      const branchData = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/branches/' + encodeURIComponent(branch));
+      treeSha = branchData.commit && branchData.commit.commit && branchData.commit.commit.tree && branchData.commit.commit.tree.sha;
+    } catch (branchError) {
+      const commitData = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/commits/' + encodeURIComponent(branch));
+      treeSha = commitData.commit && commitData.commit.tree && commitData.commit.tree.sha;
+    }
+    if (!treeSha) throw new Error('Der GitHub-Branch konnte nicht aufgelöst werden.');
+
+    const root = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + treeSha + '?recursive=1');
+    if (Array.isArray(root.tree) && root.truncated !== true) {
+      return root.tree.filter(item => item.type === 'blob').map(item => item.path);
     }
 
-    if (Array.isArray(tree.tree) && !tree.truncated) {
-      return tree.tree.filter(item => item.type === 'blob').map(item => item.path);
-    }
-
-    // GitHub truncates very large recursive trees; walk each subtree by SHA instead.
-    const found = [];
-    const queue = [{ sha: tree.sha, path: '' }];
+    // Recursive-tree API can truncate very large repositories; walk subtrees by SHA.
+    const files = [];
+    const queue = [{sha:treeSha, path:''}];
     while (queue.length) {
-      const batch = queue.splice(0, 5);
-      const results = await Promise.all(batch.map(async node => ({
-        node,
-        data: await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + node.sha)
-      })));
-      for (const result of results) {
-        for (const item of result.data.tree || []) {
-          const path = result.node.path ? result.node.path + '/' + item.path : item.path;
-          if (item.type === 'blob') found.push(path);
-          else if (item.type === 'tree') queue.push({ sha: item.sha, path });
-        }
+      const current = queue.shift();
+      const data = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + current.sha);
+      for (const item of data.tree || []) {
+        const path = current.path ? current.path + '/' + item.path : item.path;
+        if (item.type === 'blob') files.push(path);
+        else if (item.type === 'tree') queue.push({sha:item.sha,path});
       }
     }
-    return found;
+    return files;
   }
 
-  async function scanContents(owner, repo, branch) {
-    const base = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/contents';
-    const found = [];
-    const queue = [''];
-    while (queue.length) {
-      const dir = queue.shift();
-      const suffix = dir ? '/' + encPath(dir) : '';
-      const entries = await api(base + suffix + '?ref=' + encodeURIComponent(branch));
-      for (const item of Array.isArray(entries) ? entries : [entries]) {
-        if (item.type === 'file') found.push(item.path);
-        else if (item.type === 'dir') queue.push(item.path);
+  async function scanByContents(owner, repo, branch) {
+    const root = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/contents';
+    const paths = [];
+    const pending = [''];
+    while (pending.length) {
+      const folder = pending.shift();
+      const url = root + (folder ? '/' + encPath(folder) : '') + '?ref=' + encodeURIComponent(branch);
+      const result = await api(url);
+      const entries = Array.isArray(result) ? result : [result];
+      for (const item of entries) {
+        if (item.type === 'file') paths.push(item.path);
+        else if (item.type === 'dir') pending.push(item.path);
       }
     }
-    return found;
+    return paths;
   }
 
-  function render() {
+  function render(paths) {
     const fragment = document.createDocumentFragment();
-    for (const path of zipFiles) {
+    for (const path of paths) {
       const link = document.createElement('a');
       const filename = path.split('/').pop();
       link.className = 'file';
-      link.href = 'https://raw.githubusercontent.com/' + encodeURIComponent(ownerName) + '/' + encodeURIComponent(repoName) + '/' + encPath(branchName) + '/' + encPath(path);
+      link.href = 'https://raw.githubusercontent.com/' + encodeURIComponent(repoInfo.owner) + '/' + encodeURIComponent(repoInfo.repo) + '/' + encPath(repoInfo.branch) + '/' + encPath(path);
       link.setAttribute('download', filename);
       link.rel = 'noopener noreferrer';
-      const folders = path.split('/').slice(0, -1);
+      const folders = path.split('/').slice(0,-1);
       if (folders.length) {
-        const dir = document.createElement('span');
-        dir.className = 'dir';
-        dir.textContent = folders.join('/') + '/';
-        link.append(dir);
+        const prefix = document.createElement('span');
+        prefix.className = 'folder';
+        prefix.textContent = folders.join('/') + '/';
+        link.append(prefix);
       }
       link.append(document.createTextNode(filename));
       fragment.append(link);
@@ -152,47 +140,51 @@
     $('files').replaceChildren(fragment);
   }
 
-  $('repoForm').addEventListener('submit', async event => {
-    event.preventDefault();
-    const button = $('repoForm').querySelector('button');
+  async function loadRepository(value) {
+    const button = $('load');
     button.disabled = true;
     $('files').replaceChildren();
-    zipFiles = [];
-
+    $('status').textContent = '';
     try {
-      const parsed = parseRepo($('repo').value);
-      ownerName = parsed.owner;
-      repoName = parsed.repo;
-      const meta = await api('/repos/' + encodeURIComponent(ownerName) + '/' + encodeURIComponent(repoName));
-      branchName = meta.default_branch;
-
-      let allFiles = await scanTree(ownerName, repoName, branchName);
-      zipFiles = allFiles.filter(path => /\.zip$/i.test(path));
-
-      // Contents API fallback protects against incomplete or unexpected tree responses.
-      if (zipFiles.length === 0) {
+      const parsed = parseRepo(value);
+      const meta = await api('/repos/' + encodeURIComponent(parsed.owner) + '/' + encodeURIComponent(parsed.repo));
+      repoInfo = {owner:parsed.owner, repo:parsed.repo, branch:meta.default_branch};
+      let allPaths;
+      let treeError;
+      try { allPaths = await scanByTree(repoInfo.owner, repoInfo.repo, repoInfo.branch); }
+      catch (error) { treeError = error; }
+      let zips = (allPaths || []).filter(path => /\.zip$/i.test(path));
+      if (!zips.length) {
         try {
-          allFiles = await scanContents(ownerName, repoName, branchName);
-          zipFiles = allFiles.filter(path => /\.zip$/i.test(path));
-        } catch (_) {}
+          const contentPaths = await scanByContents(repoInfo.owner, repoInfo.repo, repoInfo.branch);
+          zips = contentPaths.filter(path => /\.zip$/i.test(path));
+        } catch (contentsError) {
+          if (treeError) throw contentsError;
+          throw contentsError;
+        }
       }
-
-      zipFiles.sort((a, b) => a.localeCompare(b, 'de'));
-      render();
+      zips.sort((a,b) => a.localeCompare(b,'de'));
+      render(zips);
+      if (!zips.length) $('status').textContent = 'Keine ZIP-Dateien im Standard-Branch gefunden.';
     } catch (error) {
-      console.error('GitHub ZIP scan failed:', error);
-      zipFiles = [];
-      $('files').replaceChildren();
+      $('status').textContent = error.message || 'Repository konnte nicht geladen werden.';
+      console.error(error);
     } finally {
       button.disabled = false;
     }
+  }
+
+  $('repoForm').addEventListener('submit', event => {
+    event.preventDefault();
+    loadRepository($('repo').value);
   });
 
-  const preset = new URLSearchParams(location.search).get('repo');
-  if (preset) {
-    $('repo').value = preset;
-    $('repoForm').requestSubmit();
+  const queryRepo = new URLSearchParams(location.search).get('repo');
+  if (queryRepo) {
+    $('repo').value = queryRepo;
+    loadRepository(queryRepo);
   }
+})();
 </script>
 </body>
 </html>
