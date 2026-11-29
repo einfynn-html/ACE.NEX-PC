@@ -9,220 +9,203 @@
     :root{color-scheme:dark;--bg:#090b09;--line:#252b25;--text:#e8eee8;--muted:#879187;--accent:#2BF705;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
     *{box-sizing:border-box;border-radius:0!important}
     body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-size:13px}
-    main{width:min(900px,calc(100% - 24px));margin:0 auto;padding:18px 0 36px}
-    form{display:grid;grid-template-columns:minmax(0,1fr) 40px;gap:6px;margin-bottom:8px}
-    input{width:100%;min-width:0;padding:10px 12px;border:1px solid var(--line);outline:none;background:#0e120e;color:var(--text);font:inherit}
-    input:focus{border-color:var(--accent)}input::placeholder{color:#647064}
-    button{border:1px solid var(--accent);background:var(--accent);color:#071006;font:inherit;font-weight:900;cursor:pointer}
-    button:hover{color:var(--accent);background:transparent}button:disabled{opacity:.5;cursor:wait}
+    main{width:min(900px,calc(100% - 24px));margin:0 auto;padding:12px 0 32px}
     #files{border-top:1px solid var(--line)}
-    .file{display:flex;align-items:center;gap:8px;width:100%;padding:10px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:inherit;text-align:left;text-decoration:none;overflow-wrap:anywhere;cursor:pointer}
+    .file{display:flex;align-items:center;gap:9px;width:100%;padding:11px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:inherit;text-align:left;text-decoration:none;overflow-wrap:anywhere;cursor:pointer}
     .file:before{content:'↓';color:var(--accent);display:inline-block;flex:0 0 14px;font-weight:900}
     .file:hover{background:#111811;color:var(--accent)}
     .path{min-width:0;overflow-wrap:anywhere}
     .folder{color:var(--muted)}
-    #status{padding:9px 12px;color:var(--muted);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+    #status{padding:10px 12px;color:var(--muted);overflow-wrap:anywhere}
     #status:empty{display:none}
-    @media(max-width:540px){main{width:calc(100% - 16px);padding-top:8px}.file{padding:9px 8px}}
+    @media(max-width:540px){main{width:calc(100% - 16px);padding-top:8px}.file{padding:10px 8px}}
   </style>
 </head>
 <body>
 <main>
-  <form id="repoForm">
-    <input id="repo" autocomplete="url" spellcheck="false" placeholder="https://github.com/owner/repository" aria-label="GitHub repository" required>
-    <button id="load" type="submit" aria-label="Repository laden" title="Laden">↗</button>
-  </form>
   <div id="status" role="status" aria-live="polite"></div>
   <div id="files"></div>
 </main>
 <script>
 (() => {
   'use strict';
-  const $ = id => document.getElementById(id);
+
+  // GitHub-Pages-Adresse des gewünschten Repositories.
+  const REPOSITORY_URL = 'https://einfynn-html.github.io/ACE.NEX-PC/';
   const API = 'https://api.github.com';
+  const $ = id => document.getElementById(id);
   let repoInfo = null;
 
-  function parseRepo(input) {
-    let value = input.trim();
-    if (!value) throw new Error('GitHub-Repository fehlt.');
-    if (/^github\.com\//i.test(value)) value = 'https://' + value;
-    if (/^https?:\/\//i.test(value)) {
-      const url = new URL(value);
-      if (!/^(www\.)?github\.com$/i.test(url.hostname)) throw new Error('Bitte einen github.com-Repository-Link verwenden.');
-      const parts = url.pathname.split('/').filter(Boolean);
-      if (parts.length < 2) throw new Error('Repository-Link ist unvollständig.');
-      return {owner:decodeURIComponent(parts[0]), repo:decodeURIComponent(parts[1]).replace(/\.git$/i,'')};
+  function parseRepository(input) {
+    const url = new URL(input);
+    const host = url.hostname.toLowerCase();
+    const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+
+    // GitHub-Pages-Projektseite: owner.github.io/repository/ -> owner/repository
+    if (host.endsWith('.github.io')) {
+      const owner = host.slice(0, -'.github.io'.length);
+      if (!owner || !parts[0]) throw new Error('Die GitHub-Pages-Adresse enthält keinen Repository-Namen.');
+      return {owner, repo:parts[0].replace(/\.git$/i, '')};
     }
-    const parts = value.replace(/\.git$/i,'').split('/').filter(Boolean);
-    if (parts.length < 2) throw new Error('Bitte owner/repository oder einen GitHub-Link eingeben.');
-    return {owner:parts[0], repo:parts[1]};
+
+    // Normale GitHub-Repository-Adresse: github.com/owner/repository
+    if (host === 'github.com' || host === 'www.github.com') {
+      if (parts.length < 2) throw new Error('Die GitHub-Adresse enthält keinen Repository-Namen.');
+      return {owner:parts[0], repo:parts[1].replace(/\.git$/i, '')};
+    }
+
+    throw new Error('Diese Adresse wird nicht als GitHub-Repository erkannt.');
   }
 
-  async function api(path) {
+  async function api(path, accept='application/vnd.github+json') {
     const response = await fetch(API + path, {
-      headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},
+      headers:{Accept:accept, 'X-GitHub-Api-Version':'2022-11-28'},
       cache:'no-store'
     });
-    let body = {};
-    try { body = await response.json(); } catch (_) {}
     if (!response.ok) {
-      const message = body && body.message ? body.message : response.statusText;
-      if (response.status === 404) throw new Error('Repository nicht gefunden oder nicht öffentlich.');
-      if (response.status === 403 && response.headers.get('X-RateLimit-Remaining') === '0') throw new Error('GitHub-API-Limit erreicht. Bitte später erneut laden.');
+      let message = response.statusText;
+      try { const body = await response.json(); if (body.message) message = body.message; } catch (_) {}
+      if (response.status === 404) throw new Error('Repository oder Datei wurde bei GitHub nicht gefunden.');
+      if (response.status === 403) throw new Error('GitHub-API-Limit erreicht. Bitte später erneut öffnen.');
       throw new Error('GitHub (' + response.status + '): ' + message);
     }
-    return body;
+    if (accept === 'application/vnd.github.raw') return response;
+    return response.json();
   }
 
-  async function getTree(owner, repo, treeSha) {
-    const encodedOwner = encodeURIComponent(owner);
-    const encodedRepo = encodeURIComponent(repo);
-    const response = await api('/repos/' + encodedOwner + '/' + encodedRepo + '/git/trees/' + encodeURIComponent(treeSha) + '?recursive=1');
-    if (!Array.isArray(response.tree)) throw new Error('GitHub hat keine Dateiliste zurückgegeben.');
-    if (!response.truncated) return response.tree.filter(item => item.type === 'blob');
+  async function getFiles(owner, repo, branch, treeSha) {
+    const base = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo);
+    const first = await api(base + '/git/trees/' + encodeURIComponent(treeSha) + '?recursive=1');
+    if (!Array.isArray(first.tree)) throw new Error('GitHub hat keine Dateiliste geliefert.');
+    if (!first.truncated) return first.tree.filter(item => item.type === 'blob');
 
-    // GitHub kürzt sehr große rekursive Tree-Antworten. Dann alle Unterordner einzeln ablaufen.
+    // Fallback für sehr große Repositories: Unterordner einzeln abfragen.
     const files = [];
     const queue = [{sha:treeSha, prefix:''}];
-    const visited = new Set();
+    const seen = new Set();
     while (queue.length) {
       const current = queue.shift();
-      if (visited.has(current.sha)) continue;
-      visited.add(current.sha);
-      const data = await api('/repos/' + encodedOwner + '/' + encodedRepo + '/git/trees/' + encodeURIComponent(current.sha));
+      if (seen.has(current.sha)) continue;
+      seen.add(current.sha);
+      const data = await api(base + '/git/trees/' + encodeURIComponent(current.sha));
       for (const item of data.tree || []) {
         const path = current.prefix ? current.prefix + '/' + item.path : item.path;
-        if (item.type === 'blob') files.push({...item,path});
-        else if (item.type === 'tree') queue.push({sha:item.sha,prefix:path});
+        if (item.type === 'blob') files.push({...item, path});
+        else if (item.type === 'tree') queue.push({sha:item.sha, prefix:path});
       }
     }
     return files;
   }
 
-  function safeFilename(path) {
-    const name = path.split('/').pop() || 'download';
-    return name.replace(/[\\/:*?"<>|]/g, '_');
-  }
-
-  function rawFileUrl(file) {
+  function rawUrl(file) {
     const branch = repoInfo.branch.split('/').map(encodeURIComponent).join('/');
     const path = file.path.split('/').map(encodeURIComponent).join('/');
     return 'https://raw.githubusercontent.com/' + encodeURIComponent(repoInfo.owner) + '/' + encodeURIComponent(repoInfo.repo) + '/' + branch + '/' + path;
   }
 
-  function saveBlob(blob, filename) {
+  function filename(path) {
+    return (path.split('/').pop() || 'download').replace(/[\\/:*?"<>|]/g, '_');
+  }
+
+  function save(blob, name) {
     const objectUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = objectUrl;
-    anchor.download = filename;
-    anchor.style.display = 'none';
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = name;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    link.remove();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
   }
 
-  async function downloadFile(file, button) {
-    button.disabled = true;
-    const oldStatus = $('status').textContent;
+  async function download(file, element) {
+    element.setAttribute('aria-busy', 'true');
     $('status').textContent = '';
     try {
-      // Blob-Download statt download-Attribut auf einer fremden Domain:
-      // Browser ignorieren das Attribut bei Cross-Origin-Links häufig.
       let response;
       try {
-        response = await fetch(rawFileUrl(file), {mode:'cors',cache:'no-store'});
-        if (!response.ok) throw new Error('Raw-Datei nicht erreichbar (' + response.status + ').');
+        response = await fetch(rawUrl(file), {cache:'no-store'});
+        if (!response.ok) throw new Error('Raw-Datei nicht verfügbar (' + response.status + ').');
       } catch (rawError) {
-        // Fallback über die Git-Blob-API.
-        response = await fetch(API + '/repos/' + encodeURIComponent(repoInfo.owner) + '/' + encodeURIComponent(repoInfo.repo) + '/git/blobs/' + encodeURIComponent(file.sha), {
-          headers:{Accept:'application/vnd.github.raw','X-GitHub-Api-Version':'2022-11-28'},
-          cache:'no-store'
-        });
-        if (!response.ok) throw rawError;
+        // Die Git-Blob-API ist ein alternativer Downloadweg.
+        const path = '/repos/' + encodeURIComponent(repoInfo.owner) + '/' + encodeURIComponent(repoInfo.repo) + '/git/blobs/' + encodeURIComponent(file.sha);
+        try { response = await api(path, 'application/vnd.github.raw'); }
+        catch (_) { throw rawError; }
       }
-      const blob = await response.blob();
-      saveBlob(blob, safeFilename(file.path));
+      save(await response.blob(), filename(file.path));
     } catch (error) {
-      $('status').textContent = 'Download fehlgeschlagen: ' + (error.message || 'Datei konnte nicht geladen werden.');
+      $('status').textContent = error.message || 'Download fehlgeschlagen.';
     } finally {
-      button.disabled = false;
-      if (!$('status').textContent) $('status').textContent = oldStatus;
+      element.removeAttribute('aria-busy');
     }
   }
 
   function render(files) {
     const fragment = document.createDocumentFragment();
     for (const file of files) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'file';
-      button.title = 'Herunterladen: ' + file.path;
-      const pathParts = file.path.split('/');
-      if (pathParts.length > 1) {
+      const link = document.createElement('a');
+      link.className = 'file';
+      link.href = rawUrl(file);
+      link.title = 'Herunterladen: ' + file.path;
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        download(file, link);
+      });
+
+      const parts = file.path.split('/');
+      if (parts.length > 1) {
         const folder = document.createElement('span');
         folder.className = 'folder';
-        folder.textContent = pathParts.slice(0,-1).join('/') + '/';
-        button.append(folder);
+        folder.textContent = parts.slice(0, -1).join('/') + '/';
+        link.append(folder);
       }
       const name = document.createElement('span');
       name.className = 'path';
-      name.textContent = pathParts[pathParts.length - 1];
-      button.append(name);
-      button.addEventListener('click', () => downloadFile(file, button));
-      fragment.append(button);
+      name.textContent = parts[parts.length - 1];
+      link.append(name);
+      fragment.append(link);
     }
     $('files').replaceChildren(fragment);
   }
 
-  async function loadRepository(value) {
-    const button = $('load');
-    button.disabled = true;
+  async function load() {
     $('files').replaceChildren();
-    $('status').textContent = 'Lade Dateien …';
+    $('status').textContent = '';
     try {
-      const parsed = parseRepo(value);
+      const parsed = parseRepository(REPOSITORY_URL);
       const owner = encodeURIComponent(parsed.owner);
       const repo = encodeURIComponent(parsed.repo);
-      const meta = await api('/repos/' + owner + '/' + repo);
-      const branch = meta.default_branch;
-      if (!branch) throw new Error('Kein Standard-Branch gefunden.');
+      const base = '/repos/' + owner + '/' + repo;
+      const metadata = await api(base);
+      const branch = metadata.default_branch;
+      if (!branch) throw new Error('Das Repository hat keinen Standard-Branch.');
 
-      let branchData;
+      let branchInfo;
       try {
-        branchData = await api('/repos/' + owner + '/' + repo + '/branches/' + encodeURIComponent(branch));
+        branchInfo = await api(base + '/branches/' + encodeURIComponent(branch));
       } catch (_) {
-        branchData = await api('/repos/' + owner + '/' + repo + '/commits/' + encodeURIComponent(branch));
+        branchInfo = await api(base + '/commits/' + encodeURIComponent(branch));
       }
-      const treeSha = branchData.commit?.commit?.tree?.sha || branchData.commit?.tree?.sha;
-      if (!treeSha) throw new Error('Der Standard-Branch konnte nicht aufgelöst werden.');
-      repoInfo = {owner:parsed.owner,repo:parsed.repo,branch};
+      const treeSha = branchInfo.commit?.commit?.tree?.sha || branchInfo.commit?.tree?.sha;
+      if (!treeSha) throw new Error('Der Dateiindex des Repositories konnte nicht gelesen werden.');
 
-      const tree = await getTree(parsed.owner, parsed.repo, treeSha);
+      repoInfo = {owner:parsed.owner, repo:parsed.repo, branch};
+      const entries = await getFiles(parsed.owner, parsed.repo, branch, treeSha);
       const unique = new Map();
-      for (const file of tree) if (file.path && file.type === 'blob' && file.sha) unique.set(file.path, file);
-      const files = [...unique.values()].sort((a,b) => a.path.localeCompare(b.path,'de'));
+      for (const file of entries) {
+        if (file.type === 'blob' && file.sha && file.path) unique.set(file.path, file);
+      }
+      const files = [...unique.values()].sort((a,b) => a.path.localeCompare(b.path, 'de'));
       render(files);
-      $('status').textContent = files.length ? '' : 'Keine Dateien gefunden.';
+      if (!files.length) $('status').textContent = 'Keine Dateien gefunden.';
     } catch (error) {
-      $('files').replaceChildren();
       $('status').textContent = error.message || 'Repository konnte nicht geladen werden.';
       console.error(error);
-    } finally {
-      button.disabled = false;
     }
   }
 
-  $('repoForm').addEventListener('submit', event => {
-    event.preventDefault();
-    loadRepository($('repo').value);
-  });
-
-  const queryRepo = new URLSearchParams(location.search).get('repo');
-  if (queryRepo) {
-    $('repo').value = queryRepo;
-    loadRepository(queryRepo);
-  }
+  load();
 })();
 </script>
 </body>
