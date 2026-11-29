@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090b09">
-  <title>ZIPs</title>
+  <title>Dateien</title>
   <style>
     :root{color-scheme:dark;--bg:#090b09;--line:#252b25;--text:#e8eee8;--muted:#879187;--accent:#2BF705;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
     *{box-sizing:border-box;border-radius:0!important}
@@ -150,22 +150,15 @@
       const meta = await api('/repos/' + encodeURIComponent(parsed.owner) + '/' + encodeURIComponent(parsed.repo));
       repoInfo = {owner:parsed.owner, repo:parsed.repo, branch:meta.default_branch};
       let allPaths;
-      let treeError;
-      try { allPaths = await scanByTree(repoInfo.owner, repoInfo.repo, repoInfo.branch); }
-      catch (error) { treeError = error; }
-      let zips = (allPaths || []).filter(path => /\.zip$/i.test(path));
-      if (!zips.length) {
-        try {
-          const contentPaths = await scanByContents(repoInfo.owner, repoInfo.repo, repoInfo.branch);
-          zips = contentPaths.filter(path => /\.zip$/i.test(path));
-        } catch (contentsError) {
-          if (treeError) throw contentsError;
-          throw contentsError;
-        }
+      try {
+        allPaths = await scanByTree(repoInfo.owner, repoInfo.repo, repoInfo.branch);
+      } catch (treeError) {
+        // Fallback auf die Contents API, falls die Tree API nicht verfügbar ist.
+        allPaths = await scanByContents(repoInfo.owner, repoInfo.repo, repoInfo.branch);
       }
-      zips.sort((a,b) => a.localeCompare(b,'de'));
-      render(zips);
-      if (!zips.length) $('status').textContent = 'Keine ZIP-Dateien im Standard-Branch gefunden.';
+      allPaths = [...new Set(allPaths)].sort((a,b) => a.localeCompare(b,'de'));
+      render(allPaths);
+      if (!allPaths.length) $('status').textContent = 'Keine Dateien im Repository gefunden.';
     } catch (error) {
       $('status').textContent = error.message || 'Repository konnte nicht geladen werden.';
       console.error(error);
