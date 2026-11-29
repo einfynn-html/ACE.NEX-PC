@@ -4,20 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090b09">
-  <title>Files</title>
+  <title>ZIP Files</title>
   <style>
     :root {
       color-scheme: dark;
       --bg: #090b09;
       --line: #252b25;
       --text: #e8eee8;
-      --muted: #788178;
       --accent: #2BF705;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
     * { box-sizing: border-box; border-radius: 0 !important; }
     body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font-size: 13px; }
-    a { color: inherit; text-decoration: none; }
     .wrap { width: min(900px, calc(100% - 24px)); margin: 0 auto; padding: 18px 0 36px; }
     .controls { display: grid; grid-template-columns: minmax(0, 1fr) 38px; gap: 6px; margin-bottom: 8px; }
     input { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); outline: none; background: #0e120e; color: var(--text); font: inherit; }
@@ -25,30 +23,32 @@
     input::placeholder { color: #647064; }
     button { border: 1px solid var(--accent); background: var(--accent); color: #071006; font: inherit; font-weight: 900; cursor: pointer; }
     button:hover { color: var(--accent); background: transparent; }
-    .filter { margin-bottom: 8px; }
+    button:disabled { opacity: .5; cursor: wait; }
     #files { border-top: 1px solid var(--line); }
     .file { display: block; padding: 10px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; color: var(--text); }
-    .file::before { content: "·"; color: var(--accent); display: inline-block; width: 20px; font-weight: 900; }
+    .file::before { content: "↓"; color: var(--accent); display: inline-block; width: 20px; font-weight: 900; }
     .file:hover { background: #111811; color: var(--accent); }
-    .file .dir { color: var(--muted); }
-    #error { color: #ff7777; padding: 9px 12px; display: none; }
-    @media (max-width: 540px) { .wrap { width: calc(100% - 16px); padding-top: 8px; } .file { padding: 9px 8px; } }
+    .dir { color: #788178; }
+    @media (max-width: 540px) {
+      .wrap { width: calc(100% - 16px); padding-top: 8px; }
+      .file { padding: 9px 8px; }
+    }
   </style>
 </head>
 <body>
   <main class="wrap">
     <form class="controls" id="repoForm">
-      <input id="repo" autocomplete="url" spellcheck="false" placeholder="owner/repository" aria-label="GitHub repository">
+      <input id="repo" autocomplete="url" spellcheck="false" placeholder="owner/repository" aria-label="GitHub repository" required>
       <button aria-label="Laden" title="Laden">↗</button>
     </form>
-    <input class="filter" id="filter" type="search" placeholder="⌕" aria-label="Dateien filtern" hidden>
-    <div id="error" role="status"></div>
     <div id="files"></div>
   </main>
 <script>
   const $ = id => document.getElementById(id);
-  let files = [];
-  let repoUrl = '';
+  let zipFiles = [];
+  let ownerName = '';
+  let repoName = '';
+  let branchName = '';
 
   function parseRepo(value) {
     const clean = value.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
@@ -57,23 +57,31 @@
       const url = new URL(clean);
       if (url.hostname.toLowerCase() !== 'github.com') throw new Error('');
       parts = url.pathname.split('/').filter(Boolean);
-    } else parts = clean.split('/').filter(Boolean);
+    } else {
+      parts = clean.split('/').filter(Boolean);
+    }
     if (parts.length < 2) throw new Error('');
     return { owner: decodeURIComponent(parts[0]), repo: decodeURIComponent(parts[1]) };
   }
 
   async function api(path) {
     const response = await fetch('https://api.github.com' + path, {
-      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      }
     });
     if (!response.ok) throw new Error('');
     return response.json();
   }
 
-  function enc(path) { return path.split('/').map(encodeURIComponent).join('/'); }
+  function enc(path) {
+    return path.split('/').map(encodeURIComponent).join('/');
+  }
 
   async function loadAll(owner, repo, rootSha, tree) {
-    if (!tree.truncated) return tree.tree.filter(x => x.type === 'blob').map(x => x.path);
+    if (!tree.truncated) return tree.tree.filter(item => item.type === 'blob').map(item => item.path);
+
     const found = [];
     const queue = [{ sha: rootSha, path: '' }];
     while (queue.length) {
@@ -82,34 +90,34 @@
         node,
         tree: await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + encodeURIComponent(node.sha))
       })));
-      for (const result of results) for (const item of result.tree.tree || []) {
-        const path = result.node.path ? result.node.path + '/' + item.path : item.path;
-        if (item.type === 'blob') found.push(path);
-        else if (item.type === 'tree') queue.push({ sha: item.sha, path });
+      for (const result of results) {
+        for (const item of result.tree.tree || []) {
+          const path = result.node.path ? result.node.path + '/' + item.path : item.path;
+          if (item.type === 'blob') found.push(path);
+          else if (item.type === 'tree') queue.push({ sha: item.sha, path });
+        }
       }
     }
     return found;
   }
 
   function render() {
-    const query = $('filter').value.trim().toLowerCase();
-    const visible = files.filter(path => path.toLowerCase().includes(query));
     const fragment = document.createDocumentFragment();
-    for (const path of visible) {
+    for (const path of zipFiles) {
       const link = document.createElement('a');
+      const filename = path.split('/').pop();
       link.className = 'file';
-      link.href = repoUrl + '/blob/' + encodeURIComponent(window.currentBranch).replace(/%2F/g, '/') + '/' + enc(path);
-      link.target = '_blank';
+      link.href = 'https://raw.githubusercontent.com/' + encodeURIComponent(ownerName) + '/' + encodeURIComponent(repoName) + '/' + enc(branchName) + '/' + enc(path);
+      link.download = filename;
       link.rel = 'noopener noreferrer';
-      const bits = path.split('/');
-      const name = bits.pop();
-      if (bits.length) {
+      const folders = path.split('/').slice(0, -1);
+      if (folders.length) {
         const dir = document.createElement('span');
         dir.className = 'dir';
-        dir.textContent = bits.join('/') + '/';
+        dir.textContent = folders.join('/') + '/';
         link.append(dir);
       }
-      link.append(document.createTextNode(name));
+      link.append(document.createTextNode(filename));
       fragment.append(link);
     }
     $('files').replaceChildren(fragment);
@@ -117,31 +125,35 @@
 
   $('repoForm').addEventListener('submit', async event => {
     event.preventDefault();
-    $('error').style.display = 'none';
-    $('files').replaceChildren();
-    $('filter').hidden = true;
     const button = $('repoForm').querySelector('button');
     button.disabled = true;
+    $('files').replaceChildren();
+
     try {
-      const { owner, repo } = parseRepo($('repo').value);
-      const meta = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo));
-      const tree = await api('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + enc(meta.default_branch) + '?recursive=1');
-      window.currentBranch = meta.default_branch;
-      repoUrl = 'https://github.com/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo);
-      files = await loadAll(owner, repo, tree.sha, tree);
-      files.sort((a, b) => a.localeCompare(b, 'de'));
-      $('filter').value = '';
-      $('filter').hidden = false;
+      const parsed = parseRepo($('repo').value);
+      ownerName = parsed.owner;
+      repoName = parsed.repo;
+      const meta = await api('/repos/' + encodeURIComponent(ownerName) + '/' + encodeURIComponent(repoName));
+      branchName = meta.default_branch;
+      const tree = await api('/repos/' + encodeURIComponent(ownerName) + '/' + encodeURIComponent(repoName) + '/git/trees/' + enc(branchName) + '?recursive=1');
+      const allFiles = await loadAll(ownerName, repoName, tree.sha, tree);
+      zipFiles = allFiles
+        .filter(path => /\.zip$/i.test(path))
+        .sort((a, b) => a.localeCompare(b, 'de'));
       render();
     } catch {
-      $('error').style.display = 'block';
-      $('error').textContent = 'Repository nicht verfügbar';
-    } finally { button.disabled = false; }
+      zipFiles = [];
+      $('files').replaceChildren();
+    } finally {
+      button.disabled = false;
+    }
   });
-  $('filter').addEventListener('input', render);
 
   const preset = new URLSearchParams(location.search).get('repo');
-  if (preset) { $('repo').value = preset; $('repoForm').requestSubmit(); }
+  if (preset) {
+    $('repo').value = preset;
+    $('repoForm').requestSubmit();
+  }
 </script>
 </body>
 </html>
