@@ -10,6 +10,9 @@
     *{box-sizing:border-box;border-radius:0!important}
     body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-size:13px}
     main{width:min(900px,calc(100% - 24px));margin:0 auto;padding:12px 0 32px}
+    .repo-button{display:inline-flex;align-items:center;justify-content:center;margin:0 0 12px;padding:9px 12px;border:1px solid var(--accent);background:transparent;color:var(--accent);font:inherit;text-decoration:none;cursor:pointer}
+    .repo-button:hover{background:var(--accent);color:#090b09}
+    .repo-button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
     #files{border-top:1px solid var(--line)}
     .file{display:flex;align-items:center;gap:9px;width:100%;padding:11px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:inherit;text-align:left;text-decoration:none;overflow-wrap:anywhere;cursor:pointer}
     .file:before{content:'↓';color:var(--accent);display:inline-block;flex:0 0 14px;font-weight:900}
@@ -23,6 +26,7 @@
 </head>
 <body>
 <main>
+  <a class="repo-button" href="https://github.com/einfynn-html/ACE.NEX-PC" target="_blank" rel="noopener noreferrer">REPOSITORY ↗</a>
   <div id="status" role="status" aria-live="polite"></div>
   <div id="files"></div>
 </main>
